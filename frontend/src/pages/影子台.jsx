@@ -38,6 +38,7 @@ export default function 影子台() {
             <th>当前期望版</th>
             <th>上报版</th>
             <th>钉住版（高亮）</th>
+            <th>钉版回执</th>
             <th>期望</th>
             <th>上报</th>
           </tr>
@@ -66,6 +67,24 @@ export default function 影子台() {
                       </span>
                     ))}
                   </div>
+                </td>
+                <td>
+                  {r.钉版回执?.length ? (
+                    <div className="钉版堆">
+                      {r.钉版回执.map((x) => (
+                        <span
+                          key={x.令号}
+                          className={"徽 " + (x.回执有效 ? "徽铜" : "徽红")}
+                          title={`${x.令号} · 回执 ${x.回执号 ?? "缺失"}`}
+                        >
+                          钉 v{x.钉住期望版} · {x.回执有效 ? `回执#${x.回执号}` : "回执缺失/分裂"}
+                          {x.有工单 ? ` · ${x.工单}` : ""}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="淡">—</span>
+                  )}
                 </td>
                 <td className="淡"><pre className="单元格JSON">{r.期望载荷}</pre></td>
                 <td className="淡"><pre className="单元格JSON">{r.上报载荷}</pre></td>

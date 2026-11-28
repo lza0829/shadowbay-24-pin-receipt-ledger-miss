@@ -47,6 +47,10 @@ export function 核验卡({ v, onClose }) {
         <div><span>令源/路径</span><b>{v.令源 || "—"}</b></div>
         <div><span>版漂</span><b className={v.版漂 ? "铜字" : "淡"}>{v.版漂 ? "是 · 钉旧版/当前新版" : "否"}</b></div>
         <div><span>版本史同票</span><b className={v.同票 ? "好" : "淡"}>{String(!!v.同票)}</b></div>
+        <div><span>钉版回执</span><b className={v.回执有效 ? "好" : v.回执 ? "坏" : "淡"}>
+          {v.回执 ? `#${v.回执号} · ${v.回执有效 ? "同票" : "分裂"}` : "（非钉版令/无回执）"}
+        </b></div>
+        <div><span>工单</span><b className={v.有工单 ? "" : "淡"}>{v.工单 || "（无工单）"}</b></div>
       </div>
       <div className="核验载">
         <div className="淡">执行载荷（版源所指）</div>

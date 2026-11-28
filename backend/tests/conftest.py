@@ -20,7 +20,7 @@ from app.db import 连接
 from app.main import app  
 from app.seed import 初始化库  
 
-_清表 = ["补投条", "指令廊", "期望版本史", "影子台", "凭证轮", "设备册"]
+_清表 = ["钉版回执账表", "补投条", "指令廊", "期望版本史", "影子台", "凭证轮", "设备册"]
 
 
 @pytest.fixture(autouse=True)

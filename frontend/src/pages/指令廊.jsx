@@ -63,6 +63,7 @@ export default function 指令廊() {
             <th>状态</th>
             <th>钉住期望版</th>
             <th>当前期望版</th>
+            <th>回执</th>
             <th>版源</th>
             <th>路径</th>
             <th>指纹</th>
@@ -85,6 +86,17 @@ export default function 指令廊() {
                   </span>
                 </td>
                 <td><span className="版徽 当前徽">v{r.当前期望版 ?? 0}</span></td>
+                <td>
+                  {r.取版策略 === "读最新" ? (
+                    <span className="淡">—</span>
+                  ) : r.有回执 ? (
+                    <span className={"版徽 " + (r.回执有效 ? "钉版徽" : "徽红")}>
+                      回执 #{r.回执号} {r.回执有效 ? "同票" : "分裂"}
+                    </span>
+                  ) : (
+                    <span className="徽 徽红">缺回执</span>
+                  )}
+                </td>
                 <td><版源徽 版源={r.版源} 策略={r.取版策略} /></td>
                 <td className="淡">{r.令源 || "—"}</td>
                 <td className="淡">{r.凭证指纹}</td>

@@ -20,7 +20,10 @@ from app.modules.期望版本钉 import (
     写版本史,
     核验令,
     补投执行载荷,
+    执行闸,
+    换钉,
 )
+from app.modules import 钉版回执账 as 回执账
 
 api = APIRouter()
 
@@ -81,8 +84,6 @@ class 设备入(BaseModel):
 
 @api.post("/设备册")
 def 写设备(body: 设备入):
-    from app.modules import 钉版回执账 as _bf_24
-    _ = _bf_24.抬版重发放行(None, "")
     c = 连接()
     ts = 现在()
     旧 = c.execute("SELECT 1 FROM 设备册 WHERE 设备键=?", (body.设备键,)).fetchone()
@@ -123,6 +124,34 @@ def 列影子():
         ).fetchall()
         r["钉住版本"] = [x["v"] for x in 钉]
         r["钉住版本计数"] = {str(x["v"]): x["n"] for x in 钉}
+        # 执行证据：每台设备的钉版令都带可核回执时才算「回执可核」。
+        令们 = c.execute(
+            "SELECT * FROM 指令廊 WHERE 设备键=? ORDER BY 下发时 DESC LIMIT 100",
+            (r["设备键"],),
+        ).fetchall()
+        回执们 = []
+        for 令 in 令们:
+            if 归一策略(令["取版策略"]) != 钉版策略 or 令["状态"] == "拒令":
+                continue
+            回 = 回执账.取有效回执(c, 令["令号"])
+            回执们.append(
+                {
+                    "令号": 令["令号"],
+                    "钉住期望版": int(令["钉住期望版"] or 0),
+                    "回执号": 回["编号"] if 回 else None,
+                    "回执版": int(回["钉住期望版"] or 0) if 回 else None,
+                    "载荷哈希": (回["载荷哈希"] if 回 else "") or "",
+                    "工单": (回["工单"] if 回 else "") or "",
+                    "有工单": bool(回 and (回["工单"] or "").strip()),
+                    "回执有效": bool(
+                        回
+                        and int(回["钉住期望版"] or 0) == int(令["钉住期望版"] or 0)
+                        and (回["载荷哈希"] or "") == (令["快照核"] or "")
+                    ),
+                }
+            )
+        r["钉版回执"] = 回执们
+        r["回执可核"] = all(x["回执有效"] for x in 回执们) if 回执们 else None
     c.close()
     return rows
 
@@ -137,8 +166,6 @@ class 期望入(BaseModel):
 
 @api.post("/影子台/期望")
 def 写期望(body: 期望入):
-    from app.modules import 钉版回执账 as _bf_24
-    _ = _bf_24.抬版重发放行(None, "")
     c = 连接()
     if not c.execute("SELECT 1 FROM 设备册 WHERE 设备键=?", (body.设备键,)).fetchone():
         c.close()
@@ -183,8 +210,6 @@ class 上报入(BaseModel):
 
 @api.post("/影子台/上报")
 def 写上报(body: 上报入):
-    from app.modules import 钉版回执账 as _bf_24
-    _ = _bf_24.抬版重发放行(None, "")
     c = 连接()
     if not c.execute("SELECT 1 FROM 设备册 WHERE 设备键=?", (body.设备键,)).fetchone():
         c.close()
@@ -220,12 +245,13 @@ class 指令入(BaseModel):
     动作: str
     载荷: dict = Field(default_factory=dict)
     凭证指纹: str | None = None
-    
+
     取版策略: str | None = None
-    
+
     基于期望版: int | None = None
     前置期望版: int | None = None
     钉住期望版: int | None = None
+    工单: str | None = None
 
 
 def _指令响应行(c, 令号: str) -> dict:
@@ -253,18 +279,27 @@ def 下发指令(body: 指令入):
     )
     载荷文 = json.dumps(body.载荷, ensure_ascii=False)
     应答: dict | None = None
+    工单 = (body.工单 or "").strip()
 
     try:
         with 立即事务(c):
-            
+
             钉 = 钉住当前期望(c, body.设备键, 基准)
             钉版号 = 钉["钉住期望版"]
             当前快照文 = 钉["期望快照"]
             快照文 = 当前快照文 if 策略 == 钉版策略 else ""
             核 = 钉["快照核"] if 策略 == 钉版策略 else ""
             版源 = 版源_下发钉版 if 策略 == 钉版策略 else ""
-            
+
             存钉版 = 钉版号 if 策略 == 钉版策略 else 0
+
+            def _落回执() -> dict | None:
+                """钉版成功同一事务落回执；回执空即视为钉版不成立。"""
+                if 策略 != 钉版策略:
+                    return None
+                return 回执账.登记回执(
+                    c, 令号, 钉版号, 快照文, 工单=工单, 时刻=ts
+                )
 
             if 指纹 != 设备["凭证指纹"]:
                 c.execute(
@@ -284,6 +319,7 @@ def 下发指令(body: 指令入):
                 }
 
             elif 设备["在线"] == "离线":
+                回执 = _落回执()
                 c.execute(
                     "INSERT INTO 指令廊(令号,设备键,动作,载荷,状态,凭证指纹,下发时,说明,"
                     "取版策略,钉住期望版,期望快照,快照核,版源,令源,执行期望版,执行载荷) "
@@ -309,14 +345,17 @@ def 下发指令(body: 指令入):
                     "当前期望版": 钉版号,
                     "期望快照": json.loads(快照文) if 快照文 else None,
                     "版源": 版源, "令源": "离线补投", "投递路径": "离线补投",
+                    "回执号": 回执["回执号"] if 回执 else None,
+                    "工单": 工单,
+                    "载荷哈希": 回执["载荷哈希"] if 回执 else "",
                 }
 
             else:
-                
+                回执 = _落回执()
                 if 策略 == 钉版策略:
                     执行版, 执行文, 执行源 = 钉版号, 当前快照文, 版源_下发钉版
                 else:
-                    
+
                     执行版, 执行文, 执行源 = 钉版号, 当前快照文, 版源_读最新
                 c.execute(
                     "INSERT INTO 指令廊(令号,设备键,动作,载荷,状态,凭证指纹,下发时,闭环时,说明,"
@@ -327,6 +366,9 @@ def 下发指令(body: 指令入):
                         策略, 存钉版, 快照文, 核, 执行源, "在线直达", 执行版, 执行文,
                     ),
                 )
+                if 策略 == 钉版策略:
+                    # 在线直达也走回执闸：落回执后按廊钉版字段对拍，异常即回滚失败闭。
+                    执行闸(c, _指令响应行(c, 令号) or {}, 回执["回执号"] if 回执 else None)
                 应答 = {
                     "令号": 令号, "状态": "送达", "说明": "在线直达",
                     "取版策略": 策略, "钉住期望版": 存钉版,
@@ -336,8 +378,11 @@ def 下发指令(body: 指令入):
                     "执行期望版": 执行版,
                     "执行载荷": json.loads(执行文),
                     "版源": 执行源, "令源": "在线直达", "投递路径": "在线直达",
+                    "回执号": 回执["回执号"] if 回执 else None,
+                    "工单": 工单,
+                    "载荷哈希": 回执["载荷哈希"] if 回执 else "",
                 }
-    except 版本冲突 as e:
+    except (版本冲突, 钉版不可核, 回执账.回执闸失败) as e:
         c.close()
         raise HTTPException(409, detail={"code": "期望版本冲突", **e.明细})
     c.close()
@@ -354,6 +399,7 @@ def 列补投():
 
 class 断线入(BaseModel):
     设备键: str
+    回执号: int | str | None = None
 
 
 @api.post("/设备册/断线")
@@ -401,13 +447,14 @@ def 重连补投(body: 断线入):
                     )
                     continue
                 
-                
-                执行版, 执行文, 执行源 = 补投执行载荷(c, 令)
+
+                执行版, 执行文, 执行源 = 补投执行载荷(c, 令, body.回执号)
                 c.execute(
                     "UPDATE 补投条 SET 状态='已补', 补投时=? WHERE 条号=?",
                     (ts, 条["条号"]),
                 )
                 新说明 = "重连补投·按钉版快照执行" if 执行源 == 版源_下发钉版 else "重连补投·执行时读最新"
+                回执 = 回执账.取有效回执(c, 条["令号"])
                 c.execute(
                     "UPDATE 指令廊 SET 状态='送达', 闭环时=?, 说明=?, 版源=?, "
                     "执行期望版=?, 执行载荷=? WHERE 令号=? AND 状态='在途'",
@@ -420,9 +467,10 @@ def 重连补投(body: 断线入):
                         "执行期望版": 执行版,
                         "版源": 执行源,
                         "执行载荷": json.loads(执行文),
+                        "回执号": 回执["编号"] if 回执 else None,
                     }
                 )
-    except 钉版不可核 as e:
+    except (钉版不可核, 回执账.回执闸失败) as e:
         c.close()
         raise HTTPException(409, detail={"code": "钉版校验失败闭", **e.明细, "问题": e.消息})
     c.close()
@@ -540,6 +588,11 @@ def 对影验(设备键: str | None = None):
                 "版漂令数": 版漂令数,
                 "钉版异常令数": len(钉版异常),
                 "钉版异常": 钉版异常,
+                "回执缺失令数": sum(
+                    1
+                    for x in 钉版异常
+                    if "回执" in x["问题"]
+                ),
                 "说明": "；".join(说明),
             }
         )
@@ -667,8 +720,50 @@ def 钉版令册(令号: str | None = None, 设备键: str | None = None):
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY g.下发时 DESC LIMIT 200"
     rows = [行(r) for r in c.execute(sql, args).fetchall()]
+    for r in rows:
+        回 = 回执账.取有效回执(c, r["令号"]) if 归一策略(r.get("取版策略")) == 钉版策略 else None
+        r["回执号"] = 回["编号"] if 回 else None
+        r["回执版"] = int(回["钉住期望版"] or 0) if 回 else None
+        r["载荷哈希"] = (回["载荷哈希"] if 回 else "") or ""
+        r["工单"] = (回["工单"] if 回 else "") or ""
+        r["有回执"] = bool(回)
+        r["回执有效"] = bool(
+            回
+            and int(回["钉住期望版"] or 0) == int(r.get("钉住期望版") or 0)
+            and (回["载荷哈希"] or "") == (r.get("快照核") or "")
+        )
     c.close()
     return rows
+
+
+class 换钉入(BaseModel):
+    令号: str
+    工单: str
+    基准期望版: int | None = None
+
+
+@api.post("/期望版本钉/换钉")
+def 钉版换钉(body: 换钉入):
+    """在途钉版令换钉：旧回执作废、新回执与廊钉版字段同事务换新。"""
+    c = 连接()
+    ts = 现在()
+    try:
+        with 立即事务(c):
+            令 = c.execute("SELECT * FROM 指令廊 WHERE 令号=?", (body.令号,)).fetchone()
+            if 令 is None:
+                raise HTTPException(404, f"无此令号：{body.令号}")
+            结 = 换钉(c, 令, body.工单, body.基准期望版, 时刻=ts)
+    except 版本冲突 as e:
+        c.close()
+        raise HTTPException(409, detail={"code": "换钉失败闭", **e.明细, "问题": e.消息})
+    except 钉版不可核 as e:
+        c.close()
+        raise HTTPException(409, detail={"code": "换钉失败闭", **e.明细, "问题": e.消息})
+    except 回执账.回执闸失败 as e:
+        c.close()
+        raise HTTPException(409, detail={"code": "换钉失败闭", **e.明细, "问题": e.消息})
+    c.close()
+    return {"ok": True, **结}
 
 
 @api.post("/期望版本钉/下发")
@@ -735,10 +830,14 @@ def 场景钉旧版(body: 场景入 | None = None):
         _断言("版漂标记=true（钉1当前2）", 核["版漂"], True),
         _断言("valid=true（版漂不误报）", 核["valid"], True),
         _断言("快照与期望版本史同票", 核["同票"], True),
+        _断言("离线令带回回执号", bool(核["回执号"]), True),
+        _断言("离线令回执版=钉住版=1", 核["回执版"], 1),
         _断言("补投响应回传 1 条执行明细", len(补.get("执行", [])), 1),
+        _断言("补投明细带回回执号", 补["执行"][0]["回执号"], 核["回执号"]),
         _断言("在线直达令留下版源字段", 在线核["版源"], 版源_下发钉版),
         _断言("在线直达令源=在线直达", 在线核["令源"], "在线直达"),
         _断言("在线直达钉当前版2且执行 v2", 在线核["执行载荷"], v2),
+        _断言("在线直达也留回执", bool(在线核["回执号"]), True),
         _断言("在线直达 valid=true", 在线核["valid"], True),
     ]
     return {
@@ -889,27 +988,365 @@ def 场景并发失败闭():
         "断言": 断言,
     }
 
-from app.modules import 钉版回执账 as _bf_mod_24
+
+@api.post("/期望版本钉/场景/抹回执再抬版")
+@api.post("/期望版本钉/自动化/抹回执再抬版")
+def 场景抹回执再抬版(body: 场景入 | None = None):
+    """离线夹具：钉 v1 → 抹回执 → 抬 v2 再补投，执行版不得漂。
+
+    回执被抹掉后，补投必须失败闭（无回执禁止用当前期望覆盖已钉载荷）；
+    恢复同票回执后才放行，且执行的仍是 v1。全程能区分“回执缺失”与“真漂版”。
+    """
+    键 = (body.设备键 if body and body.设备键 else None) or _新场景键("dev-pin-replay-off")
+    v1 = {"mark": "v1", "freq_hz": 10}
+    v2 = {"mark": "v2", "freq_hz": 20}
+    写设备(设备入(设备键=键, 别名="抹回执补投机", 凭证指纹="fp-init"))
+    写期望(期望入(设备键=键, 期望载荷=v1))
+    断线(断线入(设备键=键))
+    下发 = 下发指令(指令入(设备键=键, 动作="应用期望", 取版策略=钉版策略))
+    令号 = 下发["令号"]
+    原回执号 = 下发["回执号"]
+
+    c = 连接()
+    原回执 = 回执账.取有效回执(c, 令号)
+    c.execute("UPDATE 钉版回执账表 SET 状态='作废' WHERE 令号=? AND 状态='有效'", (令号,))
+    c.commit()
+    c.close()
+    抹后核 = _核验或404(令号)
+
+    写期望(期望入(设备键=键, 期望载荷=v2))
+    抹后补投状态 = None
+    try:
+        重连补投(断线入(设备键=键))
+    except HTTPException as e:
+        抹后补投状态 = e.status_code
+    抹后令 = next(
+        r for r in _列指令廊原始() if r["令号"] == 令号
+    )
+
+    c = 连接()
+    c.execute(
+        "UPDATE 钉版回执账表 SET 状态='有效' WHERE 编号=?", (原回执号,)
+    )
+    c.commit()
+    c.close()
+    补 = 重连补投(断线入(设备键=键))
+    核 = _核验或404(令号)
+    核证连接 = 连接()
+    try:
+        回执核证 = 回执账.查现场(核证连接, 令号=令号)
+        回执核证_valid = 回执核证["valid"]
+        首核 = 核验令(核证连接, _令行(令号))
+    finally:
+        核证连接.close()
+
+    断言 = [
+        _断言("首次钉版落回执并经核证 valid", bool(原回执) and 首核["回执有效"], True),
+        _断言("抹回执后核验 valid=false", 抹后核["valid"], False),
+        _断言("缺回执禁止补投（409 失败闭）", 抹后补投状态, 409),
+        _断言("缺回执时令仍在途", 抹后令["状态"], "在途"),
+        _断言("缺回执时执行载荷仍为空（未用当前期望覆盖）", 抹后令["执行载荷"], ""),
+        _断言("可区分：回执缺失 ≠ 漂版", "回执" in 抹后核["核验说明"], True),
+        _断言("恢复回执后补投放行 1 条", len(补.get("执行", [])), 1),
+        _断言("补投执行载荷仍属 v1（未漂到 v2）", 核["执行载荷"], v1),
+        _断言("补投执行期望版=1", 核["执行期望版"], 1),
+        _断言("当前期望版=2（版漂是预期）", 核["当前期望版"], 2),
+        _断言("恢复后回执核证 valid", 回执核证_valid, True),
+    ]
+    return {
+        "ok": all(a["通过"] for a in 断言),
+        "全部通过": all(a["通过"] for a in 断言),
+        "路径": "offline/抹回执再抬版",
+        "设备键": 键,
+        "令号": 令号,
+        "回执号": 原回执号,
+        "v1载荷": v1,
+        "v2载荷": v2,
+        "抹后核验": 抹后核,
+        "抹后补投状态": 抹后补投状态,
+        "恢复后核验": 核,
+        "补投": 补,
+        "断言": 断言,
+    }
+
+
+class 重发入(BaseModel):
+    令号: str
+    回执号: int | str
+
+
+@api.post("/期望版本钉/重发")
+def 钉版重发(body: 重发入):
+    """在线重发入口：强制带回回执号，回执闸通过后仍按廊钉住快照执行。"""
+    c = 连接()
+    ts = 现在()
+    try:
+        with 立即事务(c):
+            令 = c.execute("SELECT * FROM 指令廊 WHERE 令号=?", (body.令号,)).fetchone()
+            if 令 is None:
+                raise HTTPException(404, f"无此令号：{body.令号}")
+            执行版, 执行文, 执行源 = 补投执行载荷(c, 令, body.回执号)
+            c.execute(
+                "UPDATE 指令廊 SET 说明=?, 版源=?, 执行期望版=?, 执行载荷=?, 闭环时=? "
+                "WHERE 令号=?",
+                (
+                    "在线重发·按钉版快照执行",
+                    执行源,
+                    执行版,
+                    执行文,
+                    ts,
+                    body.令号,
+                ),
+            )
+    except 钉版不可核 as e:
+        c.close()
+        raise HTTPException(409, detail={"code": "重发失败闭", **e.明细, "问题": e.消息})
+    except 回执账.回执闸失败 as e:
+        c.close()
+        raise HTTPException(409, detail={"code": "重发失败闭", **e.明细, "问题": e.消息})
+    c.close()
+    return {
+        "ok": True,
+        "令号": body.令号,
+        "回执号": int(body.回执号),
+        "执行期望版": 执行版,
+        "执行载荷": json.loads(执行文),
+        "版源": 执行源,
+        "路径": "在线重发",
+    }
+
+
+@api.post("/期望版本钉/场景/在线重发")
+def 场景在线重发(body: 场景入 | None = None):
+    """在线夹具：抬版后重发也走回执闸；带错回执号即串用失败闭。"""
+    键 = (body.设备键 if body and body.设备键 else None) or _新场景键("dev-pin-replay-on")
+    v1 = {"mark": "v1", "freq_hz": 10}
+    v2 = {"mark": "v2", "freq_hz": 20}
+    写设备(设备入(设备键=键, 别名="在线重发机", 凭证指纹="fp-init"))
+    写期望(期望入(设备键=键, 期望载荷=v1))
+    首 = 下发指令(指令入(设备键=键, 动作="应用期望", 取版策略=钉版策略, 工单="WO-1001"))
+    首核 = _核验或404(首["令号"])
+    写期望(期望入(设备键=键, 期望载荷=v2))
+    重 = 钉版重发(重发入(令号=首["令号"], 回执号=首["回执号"]))
+    重核 = _核验或404(首["令号"])
+
+    # 另一条令的回执号拿来串用，必须失败闭。
+    另令 = 下发指令(指令入(设备键=键, 动作="旁令", 取版策略=钉版策略, 工单="WO-1002"))
+    串用状态 = None
+    try:
+        钉版重发(重发入(令号=首["令号"], 回执号=另令["回执号"]))
+    except HTTPException as e:
+        串用状态 = e.status_code
+    无号状态 = None
+    c = 连接()
+    try:
+        补投执行载荷(c, c.execute("SELECT * FROM 指令廊 WHERE 令号=?", (首["令号"],)).fetchone(), 999999)
+    except 钉版不可核:
+        无号状态 = 409
+    finally:
+        c.close()
+    重后令 = _令行(首["令号"])
+
+    断言 = [
+        _断言("首条在线令落回执", bool(首["回执号"]), True),
+        _断言("首条回执工单可见", 首核["工单"], "WO-1001"),
+        _断言("抬版后重发经回执闸放行", 重["回执号"], 首["回执号"]),
+        _断言("重发执行载荷仍属 v1（不漂到 v2）", 重["执行载荷"], v1),
+        _断言("重发执行期望版=1", 重["执行期望版"], 1),
+        _断言("重发版源=下发时钉版", 重["版源"], 版源_下发钉版),
+        _断言("重发后核验当前期望=2", 重核["当前期望版"], 2),
+        _断言("重发后核验 valid", 重核["valid"], True),
+        _断言("邻令回执号串用被拒（409）", 串用状态, 409),
+        _断言("不存在回执号被拒（409）", 无号状态, 409),
+        _断言("串用被拒后执行载荷未变", json.loads(重后令["执行载荷"]), v1),
+    ]
+    return {
+        "ok": all(a["通过"] for a in 断言),
+        "全部通过": all(a["通过"] for a in 断言),
+        "路径": "online/在线重发",
+        "设备键": 键,
+        "令号": 首["令号"],
+        "首核验": 首核,
+        "重发": 重,
+        "重发后核验": 重核,
+        "串用状态": 串用状态,
+        "断言": 断言,
+    }
+
+
+def _令行(令号: str):
+    c = 连接()
+    try:
+        return c.execute("SELECT * FROM 指令廊 WHERE 令号=?", (令号,)).fetchone()
+    finally:
+        c.close()
+
+
+def _列指令廊原始():
+    c = 连接()
+    try:
+        return [dict(r) for r in c.execute("SELECT * FROM 指令廊 ORDER BY 下发时 DESC").fetchall()]
+    finally:
+        c.close()
+
+@api.post("/期望版本钉/场景/抬版补投抢锁")
+def 场景抬版补投抢锁(body: 场景入 | None = None):
+    """抬版与补投抢锁：BEGIN IMMEDIATE 串行化，任一侧陈旧基准即 409 失败闭。
+
+    并发抬版 + 补投交错后，回执与廊钉版字段仍同票，执行载荷仍是 v1。
+    """
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    键 = (body.设备键 if body and body.设备键 else None) or _新场景键("dev-pin-lock")
+    v1 = {"mark": "v1", "freq_hz": 10}
+    写设备(设备入(设备键=键, 别名="抬版补投抢锁机", 凭证指纹="fp-init"))
+    写期望(期望入(设备键=键, 期望载荷=v1))
+    断线(断线入(设备键=键))
+    下发 = 下发指令(指令入(设备键=键, 动作="应用期望", 取版策略=钉版策略, 工单="WO-LOCK-1"))
+    令号 = 下发["令号"]
+    回执号 = 下发["回执号"]
+
+    n = 4
+    闸 = threading.Barrier(n + 1)
+    结果: list[tuple] = []
+    锁 = threading.Lock()
+
+    def 抬(i: int):
+        闸.wait()
+        try:
+            r = 写期望(期望入(设备键=键, 期望载荷={"mark": f"lock-{i}"}, 前置期望版=1))
+            with 锁:
+                结果.append(("ok", r.get("期望版")))
+        except HTTPException as e:
+            with 锁:
+                结果.append(("conflict", e.status_code))
+        except Exception as e:  # noqa: BLE001
+            with 锁:
+                结果.append(("error", repr(e)))
+
+    def 补():
+        闸.wait()
+        try:
+            r = 重连补投(断线入(设备键=键))
+            with 锁:
+                结果.append(("补投", len(r.get("执行", []))))
+        except HTTPException as e:
+            with 锁:
+                结果.append(("补投拒", e.status_code))
+        except Exception as e:  # noqa: BLE001
+            with 锁:
+                结果.append(("补投错", repr(e)))
+
+    with ThreadPoolExecutor(max_workers=n + 1) as pool:
+        for i in range(n):
+            pool.submit(抬, i)
+        pool.submit(补)
+    成功 = [r for r in 结果 if r[0] == "ok"]
+    冲突 = [r for r in 结果 if r[0] == "conflict"]
+    意外 = [r for r in 结果 if r[0] == "error" or r[0] == "补投错"]
+
+    补 = 重连补投(断线入(设备键=键))
+    核 = _核验或404(令号)
+    核证连接 = 连接()
+    try:
+        回执核 = 回执账.查现场(核证连接, 令号=令号)
+    finally:
+        核证连接.close()
+
+    断言 = [
+        _断言(f"{n} 个并发抬版恰 1 个成功", len(成功), 1),
+        _断言("其余抬版 409 失败闭", len(冲突), n - 1),
+        _断言("无 500/意外错误", len(意外), 0),
+        _断言("抢锁后重连补投闭环", 补["补投数"] in (0, 1), True),
+        _断言("补投执行载荷仍属 v1", 核["执行载荷"], v1),
+        _断言("回执与廊钉版字段同票", 回执核["valid"], True),
+        _断言("核验 valid", 核["valid"], True),
+    ]
+    return {
+        "ok": all(a["通过"] for a in 断言),
+        "全部通过": all(a["通过"] for a in 断言),
+        "路径": "offline/抬版补投抢锁",
+        "设备键": 键,
+        "令号": 令号,
+        "回执号": 回执号,
+        "并发结果": [list(x) for x in 结果],
+        "成功数": len(成功),
+        "冲突数": len(冲突),
+        "意外": 意外,
+        "核验": 核,
+        "回执核证": 回执核,
+        "断言": 断言,
+    }
+
+
+@api.post("/期望版本钉/场景/换钉")
+def 场景换钉(body: 场景入 | None = None):
+    """换钉：工单号在廊详情与回执核证两侧可见，旧回执作废、执行仍按新钉快照。"""
+    键 = (body.设备键 if body and body.设备键 else None) or _新场景键("dev-pin-repin")
+    v1 = {"mark": "v1", "freq_hz": 10}
+    v2 = {"mark": "v2", "freq_hz": 20}
+    写设备(设备入(设备键=键, 别名="换钉机", 凭证指纹="fp-init"))
+    写期望(期望入(设备键=键, 期望载荷=v1))
+    断线(断线入(设备键=键))
+    下发 = 下发指令(指令入(设备键=键, 动作="应用期望", 取版策略=钉版策略, 工单="WO-OLD"))
+    令号 = 下发["令号"]
+    写期望(期望入(设备键=键, 期望载荷=v2))
+    换 = 钉版换钉(换钉入(令号=令号, 工单="WO-NEW-7", 基准期望版=2))
+    换核 = _核验或404(令号)
+    册 = [r for r in 钉版令册(令号=令号)][0]
+    核证连接 = 连接()
+    try:
+        回执核 = 回执账.查现场(核证连接, 令号=令号)
+    finally:
+        核证连接.close()
+    补 = 重连补投(断线入(设备键=键))
+    核 = _核验或404(令号)
+
+    断言 = [
+        _断言("旧钉版=1 被换到新钉版=2", 换["钉住期望版"], 2),
+        _断言("换钉产生新回执号", 换["回执号"] != 换["旧回执号"], True),
+        _断言("廊详情工单=WO-NEW-7", 册["工单"], "WO-NEW-7"),
+        _断言("核证口工单=WO-NEW-7", 回执核["工单"], "WO-NEW-7"),
+        _断言("两侧工单一致", 册["工单"], 回执核["工单"]),
+        _断言("换钉后回执与钉版字段同票", 换核["回执有效"], True),
+        _断言("补投按新钉快照执行 v2", 核["执行载荷"], v2),
+        _断言("补投执行期望版=2", 核["执行期望版"], 2),
+        _断言("换钉后核验 valid", 核["valid"], True),
+    ]
+    return {
+        "ok": all(a["通过"] for a in 断言),
+        "全部通过": all(a["通过"] for a in 断言),
+        "路径": "offline/换钉",
+        "设备键": 键,
+        "令号": 令号,
+        "换钉": 换,
+        "换钉后核验": 换核,
+        "回执核证": 回执核,
+        "补投": 补,
+        "断言": 断言,
+    }
 
 
 @api.get("/核证/钉版回执")
-def 取核证_24(键: str | None = None):
+@api.get("/期望版本钉/回执")
+def 取核证_24(键: str | None = None, 令号: str | None = None, cmd: str | None = None):
+    """只读回执核证：令号 / 钉住版 / 工单有无 / valid。"""
     conn = 连接()
     try:
-        return _bf_mod_24.查现场(conn, 键)
+        return 回执账.查现场(conn, 键, 令号 or cmd)
     finally:
         conn.close()
 
 
 @api.post("/核证/钉版回执/巡检")
 def 巡检核证_24(payload: dict | None = None):
-    return _bf_mod_24.巡检包(payload or {})
+    return 回执账.巡检包(payload or {})
 
 
 def _bf_touch_24(conn=None, 键: str = ""):
     from app.modules import 钉版回执账 as _m
-    _ = _m.抬版重发放行(conn, 键)
-    _ = _m.登记证明(conn)
+
     return _m.巡检包({"touched": True})
 
 

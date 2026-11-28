@@ -24,6 +24,20 @@ const 场景 = [
     cls: "铜钮",
     述: "同一前置版的 8 个并发抬版恰一个成功，其余 409；篡改快照后补投被 409 拒绝、令留在途。",
   },
+  {
+    key: "replay",
+    ep: "/期望版本钉/场景/抹回执再抬版",
+    钮: "夹具 · 钉 v1 → 抹回执 → 抬 v2 补投",
+    cls: "铜钮",
+    述: "回执被抹后补投必须失败闭（禁止用当前期望覆盖已钉载荷）；恢复同票回执后才放行且仍执行 v1。",
+  },
+  {
+    key: "online",
+    ep: "/期望版本钉/场景/在线重发",
+    钮: "夹具 · 在线重发走回执闸",
+    cls: "铜钮",
+    述: "抬版后重发强制带回回执号；邻令回执号或不存在的回执号一律 409 串用失败闭。",
+  },
 ];
 
 function 载荷摘({ s }) {
@@ -117,6 +131,26 @@ export default function 版本钉() {
           <h3 className="小节">并发失败闭结果</h3>
           <断言清单 list={results.race.断言} />
           {results.race.核验 && <核验卡 v={results.race.核验} />}
+        </section>
+      )}
+      {results.replay && (
+        <section className="结果区">
+          <h3 className="小节">夹具 · 抹回执再抬版结果</h3>
+          <断言清单 list={results.replay.断言} />
+          <div className="双卡">
+            {results.replay.抹后核验 && <核验卡 v={results.replay.抹后核验} />}
+            {results.replay.恢复后核验 && <核验卡 v={results.replay.恢复后核验} />}
+          </div>
+        </section>
+      )}
+      {results.online && (
+        <section className="结果区">
+          <h3 className="小节">夹具 · 在线重发结果</h3>
+          <断言清单 list={results.online.断言} />
+          <div className="双卡">
+            {results.online.首核验 && <核验卡 v={results.online.首核验} />}
+            {results.online.重发后核验 && <核验卡 v={results.online.重发后核验} />}
+          </div>
         </section>
       )}
 

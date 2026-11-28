@@ -23,11 +23,13 @@ STUBS = [
     "期望回滚",
     "指纹吊销清单",
     "边缘缓冲溢出",
+    "钉版回执账",
 ]
 
 
 落地状态 = {
     "期望版本钉": "已落地·钉版可核",
+    "钉版回执账": "已落地·执行闸同票",
 }
 
 建表 = """
@@ -132,6 +134,9 @@ def 初始化库() -> None:
     c = 连接()
     c.executescript(建表)
     _迁移(c)
+    from app.modules import 钉版回执账 as _回执账
+
+    _回执账.初始化(c)
     c.execute("DELETE FROM 空桩")
     c.executemany(
         "INSERT INTO 空桩(名, 状态) VALUES (?, ?)",
